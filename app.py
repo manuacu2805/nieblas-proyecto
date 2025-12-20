@@ -23,55 +23,58 @@ from scipy.ndimage import gaussian_filter
 st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", page_icon="🌫️")
 warnings.filterwarnings("ignore")
 
-# --- 2. SISTEMA DE BÚSQUEDA INTELIGENTE Y DESCARGA ---
-DRIVE_FILE_ID = '1kWdWkIps3kiVDuAzRWQ2gLsvgkrUSAxS' # Tu ID
+# --- 2. GESTIÓN DE ARCHIVOS (RUTAS ABSOLUTAS) ---
+# Usamos rutas absolutas para evitar el error de /vsizip/
+BASE_DIR = os.getcwd()
+SHAPES_DIR = os.path.join(BASE_DIR, 'shapes')
+
+# Tu ID de Drive
+DRIVE_FILE_ID = '1kWdWkIps3kiVDuAzRWQ2gLsvgkrUSAxS'
 ZIP_NAME = 'red_vial.zip'
+ZIP_PATH_ABS = os.path.join(SHAPES_DIR, ZIP_NAME)
 
-def buscar_archivo(nombre_archivo):
-    """Busca un archivo en todo el directorio actual (recursivo)"""
-    for root, dirs, files in os.walk("."):
-        if nombre_archivo in files:
-            return os.path.join(root, nombre_archivo)
-    return None
-
-def gestionar_rutas():
-    # 1. Gestionar Red Vial (Descarga)
-    ruta_zip = buscar_archivo(ZIP_NAME)
+def gestionar_archivos():
+    """Garantiza que existan los archivos y devuelve sus rutas absolutas"""
     
-    if not ruta_zip:
-        # Si no existe, lo descargamos
-        if not os.path.exists('shapes'): os.makedirs('shapes')
-        ruta_destino = os.path.join('shapes', ZIP_NAME)
+    # 1. Crear carpeta shapes si no existe
+    if not os.path.exists(SHAPES_DIR):
+        os.makedirs(SHAPES_DIR)
+
+    # 2. Descargar ZIP si no existe
+    if not os.path.exists(ZIP_PATH_ABS):
         try:
             import gdown
             url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
-            gdown.download(url, ruta_destino, quiet=True)
-            ruta_zip = ruta_destino
-        except: pass
-    
-    # 2. Buscar Deptos y Lima (Búsqueda inteligente en subcarpetas)
-    ruta_deptos = buscar_archivo('Departamentos.shp')
-    ruta_lima = buscar_archivo('LIMA.shp')
-    
-    return ruta_zip, ruta_deptos, ruta_lima
+            gdown.download(url, ZIP_PATH_ABS, quiet=False)
+        except Exception as e:
+            st.sidebar.error(f"Error descargando mapa: {e}")
 
-# Ejecutamos la gestión al inicio
-ZIP_FOUND, DEPTOS_FOUND, LIMA_FOUND = gestionar_rutas()
+    # 3. Buscar Deptos y Lima (Búsqueda inteligente)
+    ruta_deptos = None
+    ruta_lima = None
+    
+    for root, dirs, files in os.walk(SHAPES_DIR):
+        if 'Departamentos.shp' in files:
+            ruta_deptos = os.path.join(root, 'Departamentos.shp')
+        if 'LIMA.shp' in files:
+            ruta_lima = os.path.join(root, 'LIMA.shp')
+            
+    return ruta_deptos, ruta_lima
 
-# DIAGNÓSTICO BARRA LATERAL
+# Ejecutar gestión al inicio
+DEPTOS_PATH, LIMA_PATH = gestionar_archivos()
+
+# DIAGNÓSTICO EN BARRA LATERAL
 with st.sidebar:
     st.header("🛠️ Estado de Archivos")
+    if os.path.exists(ZIP_PATH_ABS): st.success("✅ Red Vial: OK")
+    else: st.error("❌ Red Vial: No descargado")
     
-    if ZIP_FOUND and os.path.exists(ZIP_FOUND):
-        st.success(f"✅ Red Vial: OK")
-    else:
-        st.error("❌ Falló descarga Red Vial")
-        
-    if DEPTOS_FOUND: st.success(f"✅ Deptos: Encontrado")
-    else: st.error("❌ Falta: Departamentos.shp")
+    if DEPTOS_PATH: st.success("✅ Deptos: OK")
+    else: st.warning("⚠️ Falta: Departamentos.shp")
     
-    if LIMA_FOUND: st.success(f"✅ Lima: Encontrado")
-    else: st.error("❌ Falta: LIMA.shp")
+    if LIMA_PATH: st.success("✅ Lima: OK")
+    else: st.warning("⚠️ Falta: LIMA.shp")
 
 # --- 3. DICCIONARIOS ---
 MAPA_CODIGOS = {
@@ -213,10 +216,10 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
     ax.imshow(riesgo, origin='upper', extent=img_extent, transform=geos_crs, cmap=cmap, norm=norm, alpha=0.6, zorder=10)
 
-    # DIBUJAR DEPTOS (Usando ruta encontrada)
-    if DEPTOS_FOUND:
+    # Deptos General
+    if DEPTOS_PATH:
         try:
-            deptos = gpd.read_file(DEPTOS_FOUND).to_crs(epsg=4326)
+            deptos = gpd.read_file(DEPTOS_PATH).to_crs(epsg=4326)
             ax.add_geometries(deptos.geometry, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=1.0, zorder=20)
         except: pass
 
@@ -250,12 +253,12 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                colors=['#00FFFF', '#FFD700', '#FF0000'], 
                transform=geos_crs, alpha=0.5, zorder=10)
 
-    # VÍAS (Lectura desde ZIP descargado)
+    # A. VÍAS (Carga Robusta con ZIP)
     reporte_vias = {}
     try:
-        if ZIP_FOUND and os.path.exists(ZIP_FOUND):
-            # GeoPandas lee ZIP directo con protocolo zip://
-            ruta_lectura = f"zip://{ZIP_FOUND}"
+        if os.path.exists(ZIP_PATH_ABS):
+            # Usamos ruta absoluta zip://... para que no falle
+            ruta_lectura = f"zip://{ZIP_PATH_ABS}"
             
             gdf = gpd.read_file(ruta_lectura).to_crs(epsg=4326)
             gdf = gpd.clip(gdf, box(*extent))
@@ -269,20 +272,20 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
             
             gdf['NOMBRE_FINAL'] = gdf[col_cod].apply(traducir)
 
-            # A. OTRAS VÍAS
+            # Dibujar OTRAS
             vias_otras = gdf[gdf['NOMBRE_FINAL'] == "Otras Vías"]
             if not vias_otras.empty:
                 ax.add_geometries(vias_otras.geometry, crs=ccrs.PlateCarree(),
                                   facecolor='none', edgecolor='#222222', linewidth=0.8, alpha=0.6, zorder=30)
 
-            # B. PRINCIPALES
+            # Dibujar PRINCIPALES
             for nombre_via, color_fijo in MAPA_COLORES.items():
                 vias_filtradas = gdf[gdf['NOMBRE_FINAL'] == nombre_via]
                 if not vias_filtradas.empty:
                     ax.add_geometries(vias_filtradas.geometry, crs=ccrs.PlateCarree(),
                                       facecolor='none', edgecolor=color_fijo, linewidth=3, zorder=55)
 
-            # C. CÁLCULO
+            # Cálculo KM
             if np.max(btd_smooth) >= UMBRAL_ALTO:
                 x_rad = extra_data['x_rad']; y_rad = extra_data['y_rad']
                 sat_lon = extra_data['sat_lon']; x1 = extra_data['x1']; y1 = extra_data['y1']
@@ -302,28 +305,42 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                                 reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
                     except: continue
         else:
-            st.sidebar.warning("⚠️ No se encontró red_vial.zip para el análisis.")
+            st.sidebar.warning("⚠️ No se encontró el ZIP de Red Vial.")
 
     except Exception as e:
         st.sidebar.error(f"Error procesando red vial: {e}")
 
-    # DEPTOS / LIMA (Usando rutas encontradas)
-    if DEPTOS_FOUND:
-        try: ax.add_geometries(gpd.read_file(DEPTOS_FOUND).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
+    # B. CAPAS BASE (DEPTOS)
+    if DEPTOS_PATH:
+        try: ax.add_geometries(gpd.read_file(DEPTOS_PATH).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
         except: pass
     
-    if LIMA_FOUND:
+    # C. LIMA PROVINCIAS (TU LÓGICA DE ESTILO EXACTA)
+    if LIMA_PATH:
         try:
-            provs = gpd.read_file(LIMA_FOUND).to_crs(epsg=4326)
-            ax.add_geometries(provs.geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.0, zorder=20)
-            for idx, row in provs.iterrows():
-                n = row.get('NOMBPROV') or row.get('NOM_PROV')
-                if n:
-                    c = row.geometry.centroid
-                    if extent[0] < c.x < extent[1] and extent[2] < c.y < extent[3]:
-                        ax.text(c.x, c.y, n, transform=ccrs.PlateCarree(), fontsize=9, weight='bold',
-                                bbox=dict(facecolor='white', alpha=0.7, pad=1, edgecolor='none'), zorder=55)
-        except: pass
+            # Usamos GeoPandas para leer (es más seguro) pero aplicamos TU estilo visual
+            gdf_lima = gpd.read_file(LIMA_PATH).to_crs(epsg=4326)
+            
+            # 1. Dibujar bordes finos negros (Estilo Tesis)
+            ax.add_geometries(gdf_lima.geometry, ccrs.PlateCarree(), 
+                              edgecolor='black', facecolor='none', linewidth=0.3, zorder=21)
+            
+            # 2. Etiquetas (NOMBPROV)
+            for idx, row in gdf_lima.iterrows():
+                # Buscar nombre en columnas típicas
+                nombre_prov = row.get('NOMBPROV') or row.get('PROVINCIAS') or row.get('NOM_PROV')
+                
+                if nombre_prov:
+                    centroid = row.geometry.centroid
+                    # Verificar si está dentro del mapa visible
+                    if (extent[0] < centroid.x < extent[1]) and (extent[2] < centroid.y < extent[3]):
+                        ax.text(centroid.x, centroid.y, nombre_prov,
+                                transform=ccrs.PlateCarree(),
+                                fontsize=6, color='black', weight='bold',
+                                ha='center', va='center',
+                                bbox=dict(facecolor='white', alpha=0.5, pad=0.5, edgecolor='none'), zorder=55)
+        except Exception as e:
+            st.sidebar.warning(f"Error pintando Lima: {e}")
 
     # TÍTULOS
     gl = ax.gridlines(draw_labels=True, linewidth=1, color='gray', alpha=0.5, linestyle='--', zorder=60)
