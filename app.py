@@ -17,63 +17,83 @@ from shapely.geometry import box
 import imageio.v2 as imageio
 import warnings
 import tempfile
+import zipfile
+import shutil
 from scipy.ndimage import gaussian_filter
 
 # --- 1. CONFIGURACIÓN ---
 st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", page_icon="🌫️")
 warnings.filterwarnings("ignore")
 
-# --- 2. GESTIÓN DE ARCHIVOS (RUTAS ABSOLUTAS) ---
-# Usamos rutas absolutas para evitar el error de /vsizip/
-BASE_DIR = os.getcwd()
-SHAPES_DIR = os.path.join(BASE_DIR, 'shapes')
-
-# Tu ID de Drive
+# --- 2. SISTEMA DE GESTIÓN DE ARCHIVOS (DESCARGAR Y DESCOMPRIMIR) ---
 DRIVE_FILE_ID = '1kWdWkIps3kiVDuAzRWQ2gLsvgkrUSAxS'
 ZIP_NAME = 'red_vial.zip'
-ZIP_PATH_ABS = os.path.join(SHAPES_DIR, ZIP_NAME)
+EXTRACT_DIR = 'shapes/red_vial_unzipped'
 
-def gestionar_archivos():
-    """Garantiza que existan los archivos y devuelve sus rutas absolutas"""
-    
-    # 1. Crear carpeta shapes si no existe
-    if not os.path.exists(SHAPES_DIR):
-        os.makedirs(SHAPES_DIR)
+def buscar_archivo_shp(directorio):
+    """Busca el primer archivo .shp dentro de una carpeta (incluso subcarpetas)"""
+    for root, dirs, files in os.walk(directorio):
+        for file in files:
+            if file.endswith(".shp") and "red" in file.lower(): # Busca algo que diga 'red' y sea .shp
+                return os.path.join(root, file)
+    # Si no encuentra 'red', devuelve cualquier .shp
+    for root, dirs, files in os.walk(directorio):
+        for file in files:
+            if file.endswith(".shp"):
+                return os.path.join(root, file)
+    return None
+
+def preparar_datos():
+    # 1. Crear carpetas
+    if not os.path.exists('shapes'): os.makedirs('shapes')
+    if not os.path.exists(EXTRACT_DIR): os.makedirs(EXTRACT_DIR)
+
+    ruta_zip = os.path.join('shapes', ZIP_NAME)
 
     # 2. Descargar ZIP si no existe
-    if not os.path.exists(ZIP_PATH_ABS):
+    if not os.path.exists(ruta_zip):
         try:
             import gdown
             url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
-            gdown.download(url, ZIP_PATH_ABS, quiet=False)
+            gdown.download(url, ruta_zip, quiet=False)
         except Exception as e:
-            st.sidebar.error(f"Error descargando mapa: {e}")
+            return None, None, None, f"Error descarga: {e}"
 
-    # 3. Buscar Deptos y Lima (Búsqueda inteligente)
+    # 3. Descomprimir ZIP (SOLUCIÓN AL ERROR VSIZIP)
+    # Verificamos si ya está descomprimido para no hacerlo cada vez
+    ruta_shp_red = buscar_archivo_shp(EXTRACT_DIR)
+    
+    if not ruta_shp_red:
+        try:
+            with zipfile.ZipFile(ruta_zip, 'r') as zip_ref:
+                zip_ref.extractall(EXTRACT_DIR)
+            ruta_shp_red = buscar_archivo_shp(EXTRACT_DIR)
+        except Exception as e:
+            return None, None, None, f"Error descomprimiendo: {e}"
+
+    # 4. Buscar Deptos y Lima (Búsqueda inteligente en carpeta shapes)
     ruta_deptos = None
     ruta_lima = None
     
-    for root, dirs, files in os.walk(SHAPES_DIR):
-        if 'Departamentos.shp' in files:
-            ruta_deptos = os.path.join(root, 'Departamentos.shp')
-        if 'LIMA.shp' in files:
-            ruta_lima = os.path.join(root, 'LIMA.shp')
-            
-    return ruta_deptos, ruta_lima
+    for root, dirs, files in os.walk('shapes'):
+        if 'Departamentos.shp' in files: ruta_deptos = os.path.join(root, 'Departamentos.shp')
+        if 'LIMA.shp' in files: ruta_lima = os.path.join(root, 'LIMA.shp')
 
-# Ejecutar gestión al inicio
-DEPTOS_PATH, LIMA_PATH = gestionar_archivos()
+    return ruta_shp_red, ruta_deptos, ruta_lima, "OK"
 
-# DIAGNÓSTICO EN BARRA LATERAL
+# Ejecutar preparación
+RED_PATH, DEPTOS_PATH, LIMA_PATH, STATUS_MSG = preparar_datos()
+
+# DIAGNÓSTICO
 with st.sidebar:
     st.header("🛠️ Estado de Archivos")
-    if os.path.exists(ZIP_PATH_ABS): st.success("✅ Red Vial: OK")
-    else: st.error("❌ Red Vial: No descargado")
+    if RED_PATH: st.success("✅ Red Vial: Cargado (Descomprimido)")
+    else: st.error(f"❌ Error Red Vial: {STATUS_MSG}")
     
-    if DEPTOS_PATH: st.success("✅ Deptos: OK")
+    if DEPTOS_PATH: st.success("✅ Deptos: Encontrado")
     else: st.warning("⚠️ Falta: Departamentos.shp")
     
-    if LIMA_PATH: st.success("✅ Lima: OK")
+    if LIMA_PATH: st.success("✅ Lima: Encontrado")
     else: st.warning("⚠️ Falta: LIMA.shp")
 
 # --- 3. DICCIONARIOS ---
@@ -216,7 +236,6 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
     ax.imshow(riesgo, origin='upper', extent=img_extent, transform=geos_crs, cmap=cmap, norm=norm, alpha=0.6, zorder=10)
 
-    # Deptos General
     if DEPTOS_PATH:
         try:
             deptos = gpd.read_file(DEPTOS_PATH).to_crs(epsg=4326)
@@ -253,14 +272,12 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                colors=['#00FFFF', '#FFD700', '#FF0000'], 
                transform=geos_crs, alpha=0.5, zorder=10)
 
-    # A. VÍAS (Carga Robusta con ZIP)
+    # A. VÍAS (Leyendo el archivo descomprimido)
     reporte_vias = {}
     try:
-        if os.path.exists(ZIP_PATH_ABS):
-            # Usamos ruta absoluta zip://... para que no falle
-            ruta_lectura = f"zip://{ZIP_PATH_ABS}"
-            
-            gdf = gpd.read_file(ruta_lectura).to_crs(epsg=4326)
+        if RED_PATH and os.path.exists(RED_PATH):
+            # Leemos el archivo SHP directamente (ya no zip://)
+            gdf = gpd.read_file(RED_PATH).to_crs(epsg=4326)
             gdf = gpd.clip(gdf, box(*extent))
             gdf_utm = gdf.to_crs(epsg=32718)
             
@@ -305,34 +322,27 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                                 reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
                     except: continue
         else:
-            st.sidebar.warning("⚠️ No se encontró el ZIP de Red Vial.")
+            st.sidebar.warning("⚠️ No se encontró el archivo .shp descomprimido.")
 
     except Exception as e:
         st.sidebar.error(f"Error procesando red vial: {e}")
 
-    # B. CAPAS BASE (DEPTOS)
+    # B. CAPAS BASE
     if DEPTOS_PATH:
         try: ax.add_geometries(gpd.read_file(DEPTOS_PATH).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
         except: pass
     
-    # C. LIMA PROVINCIAS (TU LÓGICA DE ESTILO EXACTA)
+    # C. LIMA PROVINCIAS (TU ESTILO EXACTO)
     if LIMA_PATH:
         try:
-            # Usamos GeoPandas para leer (es más seguro) pero aplicamos TU estilo visual
             gdf_lima = gpd.read_file(LIMA_PATH).to_crs(epsg=4326)
-            
-            # 1. Dibujar bordes finos negros (Estilo Tesis)
             ax.add_geometries(gdf_lima.geometry, ccrs.PlateCarree(), 
                               edgecolor='black', facecolor='none', linewidth=0.3, zorder=21)
             
-            # 2. Etiquetas (NOMBPROV)
             for idx, row in gdf_lima.iterrows():
-                # Buscar nombre en columnas típicas
                 nombre_prov = row.get('NOMBPROV') or row.get('PROVINCIAS') or row.get('NOM_PROV')
-                
                 if nombre_prov:
                     centroid = row.geometry.centroid
-                    # Verificar si está dentro del mapa visible
                     if (extent[0] < centroid.x < extent[1]) and (extent[2] < centroid.y < extent[3]):
                         ax.text(centroid.x, centroid.y, nombre_prov,
                                 transform=ccrs.PlateCarree(),
