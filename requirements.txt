@@ -6,4 +6,6 @@ cartopy>=0.22.0
 geopandas
 scipy
 imageio
+rtree
 shapely
+
