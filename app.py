@@ -26,50 +26,43 @@ st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", pag
 warnings.filterwarnings("ignore")
 
 # --- 2. GESTIÓN DE ARCHIVOS ---
-# TU NUEVO ID CORREGIDO
 DRIVE_FILE_ID = '1xR1bv7U654MfqjvyCh8aq0dEaxXTW1cl'
 ZIP_NAME = 'red_vial.zip'
 EXTRACT_DIR = 'shapes/red_vial_unzipped'
 
 def buscar_shp_red_vial(directorio):
-    """Busca cualquier archivo .shp que parezca ser la red vial (por tamaño o nombre)"""
+    """Busca el archivo .shp de la red vial en el directorio descomprimido"""
     candidato = None
     max_size = 0
-    
     for root, dirs, files in os.walk(directorio):
         for file in files:
             if file.lower().endswith(".shp"):
                 ruta_completa = os.path.join(root, file)
                 size = os.path.getsize(ruta_completa)
-                # Si encontramos uno, asumimos que es el correcto (o el más grande)
                 if size > max_size:
                     max_size = size
                     candidato = ruta_completa
     return candidato
 
 def preparar_datos():
-    # 1. Crear estructura de carpetas
+    # 1. Crear estructura
     if not os.path.exists('shapes'): os.makedirs('shapes')
     if not os.path.exists(EXTRACT_DIR): os.makedirs(EXTRACT_DIR)
 
     ruta_zip = os.path.join('shapes', ZIP_NAME)
 
-    # 2. Descargar desde Drive (si no existe o está corrupto)
+    # 2. Descargar desde Drive si es necesario
     if not os.path.exists(ruta_zip) or os.path.getsize(ruta_zip) < 1000:
         try:
-            # Borramos si existía uno corrupto
             if os.path.exists(ruta_zip): os.remove(ruta_zip)
-            
             import gdown
             url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
             gdown.download(url, ruta_zip, quiet=False)
         except Exception as e:
             return None, None, None, f"Error descarga Drive: {e}"
 
-    # 3. Descomprimir
+    # 3. Descomprimir y buscar
     ruta_shp_red = buscar_shp_red_vial(EXTRACT_DIR)
-    
-    # Si no encontramos el shp, intentamos descomprimir de nuevo
     if not ruta_shp_red:
         try:
             with zipfile.ZipFile(ruta_zip, 'r') as zip_ref:
@@ -78,7 +71,7 @@ def preparar_datos():
         except Exception as e:
             return None, None, None, f"Error descomprimiendo: {e}"
 
-    # 4. Buscar Deptos y Lima (en carpeta shapes original de GitHub)
+    # 4. Buscar capas base
     ruta_deptos = None
     ruta_lima = None
     for root, dirs, files in os.walk('shapes'):
@@ -90,15 +83,11 @@ def preparar_datos():
 # Ejecutar preparación al inicio
 RED_PATH, DEPTOS_PATH, LIMA_PATH, STATUS_MSG = preparar_datos()
 
-# DIAGNÓSTICO EN BARRA LATERAL
+# DIAGNÓSTICO
 with st.sidebar:
-    st.header("🛠️ Diagnóstico de Archivos")
-    
-    if RED_PATH:
-        st.success(f"✅ Red Vial: Cargada ({os.path.basename(RED_PATH)})")
-    else:
-        st.error(f"❌ Error Red Vial: {STATUS_MSG}")
-        st.info("Asegúrate de que el ZIP en Drive tenga permisos de 'Cualquier persona con el enlace'.")
+    st.header("🛠️ Estado de Archivos")
+    if RED_PATH: st.success(f"✅ Red Vial: Cargada")
+    else: st.error(f"❌ Error Red Vial: {STATUS_MSG}")
     
     if DEPTOS_PATH: st.success("✅ Deptos: OK")
     else: st.warning("⚠️ Falta: Departamentos.shp")
@@ -106,7 +95,7 @@ with st.sidebar:
     if LIMA_PATH: st.success("✅ Lima: OK")
     else: st.warning("⚠️ Falta: LIMA.shp")
 
-# --- 3. DICCIONARIOS ---
+# --- 3. DICCIONARIOS (CON EL CAMBIO DE COLOR) ---
 MAPA_CODIGOS = {
     "PE-1NA": "Serpetín de Pasamayo",
     "PE-1N":  "Panamericana Norte",
@@ -116,7 +105,7 @@ MAPA_CODIGOS = {
 }
 
 MAPA_COLORES = {
-    "Panamericana Norte": "darkorange",
+    "Panamericana Norte": "green", # <--- CAMBIO A VERDE AQUÍ
     "Serpetín de Pasamayo": "blue",
     "Panamericana Sur": "brown",
     "Carretera Central": "purple",
@@ -126,7 +115,7 @@ MAPA_COLORES = {
 UMBRAL_ALTO = 2.0
 UMBRAL_MEDIO = 1.0
 
-# --- 4. CLASE DESCARGA ---
+# --- 4. CLASE DESCARGA GOES ---
 class GOESDownloader:
     def __init__(self, satelite=19):
         self.bucket_name = f'noaa-goes{satelite}'
@@ -194,7 +183,7 @@ def igualando_shape(b1, b2):
     min_w = min(b1.shape[1], b2.shape[1])
     return b1[:min_h, :min_w], b2[:min_h, :min_w]
 
-# --- 6. PROCESAMIENTO ---
+# --- 6. PROCESAMIENTO IMAGEN ---
 def procesar_datos_imagen(f13, f07, extent, sabueso):
     if f13 is None or f07 is None: return None
     l13 = sabueso.descargar(f13); l07 = sabueso.descargar(f07)
@@ -260,8 +249,8 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     plt.close(fig)
     return output
 
-# --- 8. PLOTEO VIAL (TESIS) ---
-def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
+# --- 8. PLOTEO VIAL (NOMBRE CORREGIDO, SIN TESIS) ---
+def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     btd_smooth = gaussian_filter(btd, sigma=0.8)
     
     fig = plt.figure(figsize=(12, 12))
@@ -282,7 +271,7 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                colors=['#00FFFF', '#FFD700', '#FF0000'], 
                transform=geos_crs, alpha=0.5, zorder=10)
 
-    # A. VÍAS (Carga Robusta)
+    # A. VÍAS (PROCESAMIENTO CORREGIDO)
     reporte_vias = {}
     try:
         if RED_PATH and os.path.exists(RED_PATH):
@@ -298,20 +287,20 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
             
             gdf['NOMBRE_FINAL'] = gdf[col_cod].apply(traducir)
 
-            # OTRAS VÍAS
+            # DIBUJAR OTRAS VÍAS
             vias_otras = gdf[gdf['NOMBRE_FINAL'] == "Otras Vías"]
             if not vias_otras.empty:
                 ax.add_geometries(vias_otras.geometry, crs=ccrs.PlateCarree(),
                                   facecolor='none', edgecolor='#222222', linewidth=0.8, alpha=0.6, zorder=30)
 
-            # PRINCIPALES
+            # DIBUJAR PRINCIPALES (CON EL NUEVO COLOR VERDE)
             for nombre_via, color_fijo in MAPA_COLORES.items():
                 vias_filtradas = gdf[gdf['NOMBRE_FINAL'] == nombre_via]
                 if not vias_filtradas.empty:
                     ax.add_geometries(vias_filtradas.geometry, crs=ccrs.PlateCarree(),
                                       facecolor='none', edgecolor=color_fijo, linewidth=3, zorder=55)
 
-            # CÁLCULO
+            # CÁLCULO DE KM AFECTADOS (CORRECCIÓN CRÍTICA AQUÍ)
             if np.max(btd_smooth) >= UMBRAL_ALTO:
                 x_rad = extra_data['x_rad']; y_rad = extra_data['y_rad']
                 sat_lon = extra_data['sat_lon']; x1 = extra_data['x1']; y1 = extra_data['y1']
@@ -321,17 +310,21 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                         nombre = row['NOMBRE_FINAL']
                         if nombre == "Otras Vías": continue
                         
-                        c = row.geometry.centroid
+                        # --- CORRECCIÓN CLAVE: Usar representative_point() en lugar de centroid ---
+                        # Esto asegura que el punto verificado esté SIEMPRE sobre la línea de la carretera
+                        c = row.geometry.representative_point() 
+                        
                         xi, yi = lonlat2gestoacionario(c.x, c.y, x_rad, y_rad, sat_lon)
                         idx_x = xi - x1; idx_y = yi - y1
                         
                         if 0 <= idx_x < btd_smooth.shape[1] and 0 <= idx_y < btd_smooth.shape[0]:
-                            if btd_smooth[idx_y, idx_x] >= UMBRAL_ALTO:
+                            # Usamos int() para asegurar índices enteros válidos
+                            if btd_smooth[int(idx_y), int(idx_x)] >= UMBRAL_ALTO:
                                 km = gdf_utm.loc[idx].geometry.length / 1000.0
                                 reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
                     except: continue
         else:
-            st.sidebar.warning("⚠️ No se encontró el SHP de Red Vial (Revisar Diagnóstico).")
+            st.sidebar.warning("⚠️ No se encontró el SHP de Red Vial.")
 
     except Exception as e:
         st.sidebar.error(f"Error procesando red vial: {e}")
@@ -341,7 +334,7 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
         try: ax.add_geometries(gpd.read_file(DEPTOS_PATH).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
         except: pass
     
-    # C. LIMA PROVINCIAS (TU ESTILO)
+    # C. LIMA PROVINCIAS
     if LIMA_PATH:
         try:
             gdf_lima = gpd.read_file(LIMA_PATH).to_crs(epsg=4326)
@@ -351,7 +344,7 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
             for idx, row in gdf_lima.iterrows():
                 nombre_prov = row.get('NOMBPROV') or row.get('PROVINCIAS') or row.get('NOM_PROV')
                 if nombre_prov:
-                    centroid = row.geometry.centroid
+                    centroid = row.geometry.centroid # Para texto, el centroide sigue siendo útil
                     if (extent[0] < centroid.x < extent[1]) and (extent[2] < centroid.y < extent[3]):
                         ax.text(centroid.x, centroid.y, nombre_prov,
                                 transform=ccrs.PlateCarree(),
@@ -376,13 +369,14 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
         Patch(facecolor='#FFD700', alpha=0.5, label='Riesgo MEDIO (Neblina)'),
         Patch(facecolor='#00FFFF', alpha=0.5, label='Riesgo BAJO (Bruma)')
     ]
+    # La leyenda usará automáticamente el nuevo color verde
     for nombre, color in MAPA_COLORES.items():
         patches.append(Patch(edgecolor=color, facecolor='none', linewidth=3, label=nombre))
     patches.append(Patch(edgecolor='#222222', facecolor='none', linewidth=1.0, label='Otras Vías'))
     
     ax.legend(handles=patches, loc='upper right', framealpha=1, fontsize=10).set_zorder(60)
 
-    # CUADRO RESUMEN
+    # CUADRO RESUMEN (AHORA DEBERÍA FUNCIONAR MEJOR)
     top_text = "VÍAS AFECTADAS (Riesgo Alto):\n"
     if reporte_vias:
         for via, km in sorted(reporte_vias.items(), key=lambda x: x[1], reverse=True):
@@ -460,8 +454,9 @@ elif modulo == "Mapa Actual":
 
 elif modulo == "Alerta Vial (Lima)":
     st.subheader("🚨 Mapa de Peligro Vial - Lima")
-    if st.button("Ejecutar Análisis (Tesis)"):
-        with st.spinner("Generando mapa de Tesis..."):
+    # TEXTO LIMPIO (SIN TESIS)
+    if st.button("Ejecutar Análisis Vial"):
+        with st.spinner("Generando mapa de riesgo vial..."):
             extent_lima_vial = [-77.8, -76.5, -12.6, -11.4]
             sabueso = GOESDownloader()
             res = sabueso.encontrar_ultima_imagen()
@@ -470,6 +465,7 @@ elif modulo == "Alerta Vial (Lima)":
                 datos = procesar_datos_imagen(f13, f07, extent_lima_vial, sabueso)
                 if datos:
                     btd, ext, crs, extra_data = datos
-                    img_path = generar_plot_tesis(extent_lima_vial, btd, ext, crs, dt, extra_data)
+                    # LLAMADA A LA FUNCIÓN CON NOMBRE CORREGIDO
+                    img_path = generar_plot_vial(extent_lima_vial, btd, ext, crs, dt, extra_data)
                     st.image(img_path)
             else: st.error("Sin datos.")
