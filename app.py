@@ -25,7 +25,6 @@ st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", pag
 warnings.filterwarnings("ignore")
 
 # --- 2. RUTAS (GITHUB) ---
-# Asegúrate que la carpeta en GitHub se llame 'shapes' y tenga los archivos .shp, .shx, .dbf
 RUTA_RED_VIAL = 'shapes/red.shp'
 RUTA_DEPTOS   = 'shapes/Departamentos.shp'
 RUTA_LIMA     = 'shapes/LIMA.shp'
@@ -39,12 +38,13 @@ MAPA_CODIGOS = {
     "PE-20A": "Carretera Lima-Canta"
 }
 
+# Colores más brillantes para que se vean sobre el mapa
 MAPA_COLORES = {
-    "Panamericana Norte": "darkorange",
-    "Serpetín de Pasamayo": "blue",
-    "Panamericana Sur": "brown",
-    "Carretera Central": "purple",
-    "Carretera Lima-Canta": "magenta"
+    "Panamericana Norte": "darkorange", # Naranja fuerte
+    "Serpetín de Pasamayo": "#0000FF",  # Azul puro
+    "Panamericana Sur": "#8B4513",      # Marrón
+    "Carretera Central": "#800080",     # Morado
+    "Carretera Lima-Canta": "#FF00FF"   # Magenta
 }
 
 # --- 4. CLASE DESCARGA ---
@@ -62,7 +62,6 @@ class GOESDownloader:
         except: return []
 
     def encontrar_imagen_cercana(self, fecha_objetivo):
-        # Busca en un rango de +/- 10 min
         for i in range(2):
             tiempo_check = fecha_objetivo - timedelta(minutes=10 * i)
             files = self.listar_archivos(tiempo_check)
@@ -73,7 +72,6 @@ class GOESDownloader:
             def match(lst):
                 for f in lst:
                     try:
-                        # Extrae el minuto del nombre del archivo
                         if abs(target - int(f.split('_s')[-1][9:11])) <= 5: return f
                     except: continue
                 return None
@@ -148,7 +146,7 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         return btd, img_extent, geos_crs
     except: return None
 
-def generar_plot_base(extent, btd, img_extent, geos_crs, titulo_str, mostrar_vias=False):
+def generar_plot_base(extent, btd, img_extent, geos_crs, dt_obj, mostrar_vias=False):
     fig = plt.figure(figsize=(10, 10))
     try: tiler = cimgt.GoogleTiles(style='street')
     except: tiler = cimgt.OSM()
@@ -156,28 +154,22 @@ def generar_plot_base(extent, btd, img_extent, geos_crs, titulo_str, mostrar_via
     ax = plt.axes(projection=tiler.crs)
     ax.set_extent(extent, crs=ccrs.PlateCarree())
     
-    # ZOOM AJUSTADO: Más alto para evitar pixelado
-    nivel_zoom = 10 if mostrar_vias else 8
+    # Zoom ajustado
+    nivel_zoom = 11 if mostrar_vias else 8
     ax.add_image(tiler, nivel_zoom)
     
-    # 1. VISUALIZACIÓN NIEBLA
-    if mostrar_vias:
-        # Mapa de peligro (suavizado y solo zonas altas)
-        data_plot = gaussian_filter(btd, sigma=0.8)
-        # Solo dibujamos contornos rojos sobre las zonas críticas
-        ax.contourf(np.linspace(img_extent[0], img_extent[1], btd.shape[1]),
-                   np.linspace(img_extent[2], img_extent[3], btd.shape[0])[::-1],
-                   data_plot, levels=[2.0, 50], colors=['red'], alpha=0.5, transform=geos_crs, zorder=10)
-    else:
-        # Clasificación estándar
-        riesgo = np.zeros_like(btd)
-        riesgo[btd >= 2.0] = 3; riesgo[(btd >= 1.0) & (btd < 2.0)] = 2; riesgo[(btd > 0) & (btd < 1.0)] = 1
-        cmap = mcolors.ListedColormap(['none', '#00FFFF', '#FFD700', '#FF0000'])
-        norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
-        ax.imshow(riesgo, origin='upper', extent=img_extent, transform=geos_crs, cmap=cmap, norm=norm, alpha=0.6, zorder=10)
+    # 1. VISUALIZACIÓN DE NIEBLA (SIEMPRE CLASIFICADA)
+    # Ya no usamos contornos suavizados para evitar la "mancha roja"
+    riesgo = np.zeros_like(btd)
+    riesgo[btd >= 2.0] = 3; riesgo[(btd >= 1.0) & (btd < 2.0)] = 2; riesgo[(btd > 0) & (btd < 1.0)] = 1
+    
+    cmap = mcolors.ListedColormap(['none', '#00FFFF', '#FFD700', '#FF0000'])
+    norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
+    
+    # zorder=10 para que quede en el fondo (sobre el mapa base, bajo las carreteras)
+    ax.imshow(riesgo, origin='upper', extent=img_extent, transform=geos_crs, cmap=cmap, norm=norm, alpha=0.5, zorder=10)
 
-    # 2. CAPAS GEOGRÁFICAS (DEPARTAMENTOS Y LIMA)
-    # Usamos GeoPandas para leer los shapes, es más seguro que Cartopy Reader
+    # 2. CAPAS DE FONDO (Departamentos)
     try:
         if os.path.exists(RUTA_DEPTOS):
             deptos = gpd.read_file(RUTA_DEPTOS).to_crs(epsg=4326)
@@ -189,7 +181,7 @@ def generar_plot_base(extent, btd, img_extent, geos_crs, titulo_str, mostrar_via
     except Exception as e:
         print(f"Error cargando shapes base: {e}")
 
-    # 3. RED VIAL
+    # 3. RED VIAL (CAPA SUPERIOR)
     vias_detectadas = []
     km_afectados = 0
     
@@ -199,53 +191,57 @@ def generar_plot_base(extent, btd, img_extent, geos_crs, titulo_str, mostrar_via
             gdf = gpd.clip(gdf, box(*extent))
             
             col_cod = 'cCodRuta' if 'cCodRuta' in gdf.columns else 'RUTA'
-            # Mapeo seguro
             gdf['NOMBRE'] = gdf[col_cod].apply(lambda x: MAPA_CODIGOS.get(str(x).strip().upper(), "Otras"))
             
-            # Dibujamos las vías OTRAS primero
+            # A. Vías Secundarias (Gris Oscuro)
             otras = gdf[gdf['NOMBRE'] == "Otras"]
             if not otras.empty:
-                ax.add_geometries(otras.geometry, ccrs.PlateCarree(), facecolor='none', edgecolor='#444444', linewidth=0.8, alpha=0.7, zorder=25)
+                # zorder=30 (Encima de deptos)
+                ax.add_geometries(otras.geometry, ccrs.PlateCarree(), facecolor='none', edgecolor='#333333', linewidth=1.0, alpha=0.6, zorder=30)
             
-            # Dibujamos las vías IMPORTANTES encima
+            # B. Vías Principales (Colores Vivos)
             for nombre, color in MAPA_COLORES.items():
                 vias = gdf[gdf['NOMBRE'] == nombre]
                 if not vias.empty:
-                    ax.add_geometries(vias.geometry, ccrs.PlateCarree(), facecolor='none', edgecolor=color, linewidth=2.5, zorder=30)
+                    # zorder=100 (PARA QUE SE VEAN SI O SI ENCIMA DE TODO)
+                    ax.add_geometries(vias.geometry, ccrs.PlateCarree(), facecolor='none', edgecolor=color, linewidth=3.0, zorder=100)
                     
-                    # Simulación simple de detección (si hay niebla roja en todo el mapa)
                     if np.max(btd) > 2.0:
                          vias_detectadas.append(nombre)
                          
         except Exception as e: print(f"Error Red Vial: {e}")
 
     # 4. EJES Y GRILLAS
-    gl = ax.gridlines(draw_labels=True, linewidth=0.5, color='gray', alpha=0.5, linestyle='--', zorder=40)
+    gl = ax.gridlines(draw_labels=True, linewidth=0.5, color='black', alpha=0.5, linestyle=':', zorder=110)
     gl.top_labels = False
     gl.right_labels = False
-    gl.xlabel_style = {'size': 9, 'color': 'black'}
-    gl.ylabel_style = {'size': 9, 'color': 'black'}
+    gl.xlabel_style = {'size': 9, 'color': 'black', 'weight': 'bold'}
+    gl.ylabel_style = {'size': 9, 'color': 'black', 'weight': 'bold'}
 
-    # 5. TÍTULO Y LEYENDA
-    plt.title(titulo_str, fontweight='bold', fontsize=12, pad=10)
+    # 5. TÍTULO Y LEYENDA (CON HORA LOCAL)
+    # Ajuste de hora UTC a Perú (UTC-5)
+    hora_peru = dt_obj - timedelta(hours=5)
+    hora_str = hora_peru.strftime('%d/%m/%Y %H:%M (Local PE)')
     
-    patches = []
+    plt.title(f"{titulo_str}\n{hora_str}", fontweight='bold', fontsize=12, pad=10)
+    
+    patches = [
+        Patch(facecolor='#FF0000', label='Riesgo Alto (Niebla)'), 
+        Patch(facecolor='#FFD700', label='Riesgo Medio (Neblina)'), 
+        Patch(facecolor='#00FFFF', label='Riesgo Bajo (Bruma)')
+    ]
+    
     if mostrar_vias:
-        patches.append(Patch(facecolor='red', alpha=0.5, label='Riesgo Alto (>2.0 K)'))
+        patches.append(Patch(edgecolor='#333333', facecolor='none', label='Red Vial Nacional'))
         for n, c in MAPA_COLORES.items():
             patches.append(Patch(edgecolor=c, facecolor='none', linewidth=2, label=n))
-        patches.append(Patch(edgecolor='#444444', label='Red Vial Nacional'))
-    else:
-        patches = [
-            Patch(facecolor='#FF0000', label='Niebla (<1km)'), 
-            Patch(facecolor='#FFD700', label='Neblina (1-5km)'), 
-            Patch(facecolor='#00FFFF', label='Bruma (>5km)')
-        ]
     
-    ax.legend(handles=patches, loc='lower left' if not mostrar_vias else 'upper right', fontsize=8, framealpha=0.9).set_zorder(50)
+    # Leyenda con fondo blanco para que se lea bien
+    leg = ax.legend(handles=patches, loc='upper right' if mostrar_vias else 'lower left', fontsize=8, framealpha=1.0)
+    leg.set_zorder(120)
     
     output = tempfile.NamedTemporaryFile(suffix='.png', delete=False).name
-    plt.savefig(output, bbox_inches='tight', dpi=150) # DPI más alto para mejor calidad
+    plt.savefig(output, bbox_inches='tight', dpi=150)
     plt.close(fig)
     return output, km_afectados, list(set(vias_detectadas))
 
@@ -256,25 +252,21 @@ def generar_gif_animado(zona_sel, extent):
     inicio = ahora - timedelta(hours=3)
     
     frames = []
-    
     current = inicio
     while current <= ahora:
-        # Aquí estaba el error: Si devuelve None, saltamos al siguiente ciclo
         res = sabueso.encontrar_imagen_cercana(current)
         if res is not None:
             f13, f07, dt = res
             datos = procesar_datos_imagen(f13, f07, extent, sabueso)
             if datos:
                 btd, img_ext, geos_crs = datos
-                titulo = f"{zona_sel} - {dt.strftime('%H:%M UTC')}"
-                img_path, _, _ = generar_plot_base(extent, btd, img_ext, geos_crs, titulo, mostrar_vias=False)
+                # Pasamos la fecha 'dt' para que el título tenga hora correcta
+                img_path, _, _ = generar_plot_base(extent, btd, img_ext, geos_crs, dt, mostrar_vias=False)
                 if img_path:
                     frames.append(imageio.imread(img_path))
-        
         current += timedelta(minutes=30)
     
     if not frames: return None
-    
     gif_path = "animacion_satelite.gif"
     imageio.mimsave(gif_path, frames, fps=2, loop=0)
     return gif_path
@@ -296,24 +288,20 @@ ZONAS = {
 if modulo == "Dinámica (GIF)":
     st.subheader("🎥 Animación Satelital (Últimas 3 horas)")
     zona_gif = st.selectbox("Seleccione Zona:", list(ZONAS.keys()))
-    
     if st.button("Generar Animación"):
-        with st.spinner("Descargando secuencia... esto puede tardar unos minutos."):
+        with st.spinner("Generando animación..."):
             try:
                 gif_file = generar_gif_animado(zona_gif, ZONAS[zona_gif])
                 if gif_file:
-                    st.image(gif_file, caption=f"Evolución de Niebla - {zona_gif}")
-                else:
-                    st.warning("No se encontraron suficientes imágenes recientes para crear el GIF.")
-            except Exception as e:
-                st.error(f"Error al generar GIF: {e}")
+                    st.image(gif_file, caption=f"Evolución - {zona_gif}")
+                else: st.warning("Datos insuficientes para el GIF.")
+            except Exception as e: st.error(f"Error: {e}")
 
 elif modulo == "Mapa Actual":
     st.subheader("📍 Monitoreo en Tiempo Real")
     zona_map = st.selectbox("Zona:", list(ZONAS.keys()))
-    
     if st.button("Cargar Última Imagen"):
-        with st.spinner("Procesando satélite..."):
+        with st.spinner("Procesando..."):
             sabueso = GOESDownloader()
             res = sabueso.encontrar_ultima_imagen()
             if res:
@@ -321,18 +309,18 @@ elif modulo == "Mapa Actual":
                 datos = procesar_datos_imagen(f13, f07, ZONAS[zona_map], sabueso)
                 if datos:
                     btd, ext, crs = datos
-                    titulo = f"MONITOREO - {zona_map}\n{dt.strftime('%d/%m/%Y %H:%M UTC')}"
-                    img, _, _ = generar_plot_base(ZONAS[zona_map], btd, ext, crs, titulo, mostrar_vias=False)
+                    # Título simplificado, la hora va dentro de la función plot
+                    img, _, _ = generar_plot_base(ZONAS[zona_map], btd, ext, crs, f"MONITOREO - {zona_map}", mostrar_vias=False)
                     st.image(img)
-                else: st.error("Error procesando datos.")
-            else: st.error("No hay datos recientes disponibles en NOAA.")
+                else: st.error("Error procesando imagen.")
+            else: st.error("No hay datos recientes.")
 
 elif modulo == "Alerta Vial (Lima)":
     st.subheader("🚨 Mapa de Peligro Vial - Lima")
-    st.info("Analizando intersección de niebla densa con Red Vial Nacional.")
+    st.info("Visualización de Riesgo Meteorológico sobre Red Vial Nacional.")
     
     if st.button("Ejecutar Análisis de Riesgo"):
-        with st.spinner("Generando mapa de alta resolución..."):
+        with st.spinner("Generando mapa vial de alta resolución..."):
             extent_lima_vial = [-77.8, -76.5, -12.6, -11.4]
             sabueso = GOESDownloader()
             res = sabueso.encontrar_ultima_imagen()
@@ -341,11 +329,10 @@ elif modulo == "Alerta Vial (Lima)":
                 datos = procesar_datos_imagen(f13, f07, extent_lima_vial, sabueso)
                 if datos:
                     btd, ext, crs = datos
-                    titulo = f"RIESGO VIAL - LIMA\n{dt.strftime('%H:%M UTC')}"
-                    img, km, vias = generar_plot_base(extent_lima_vial, btd, ext, crs, titulo, mostrar_vias=True)
+                    img, km, vias = generar_plot_base(extent_lima_vial, btd, ext, crs, "RIESGO VIAL - LIMA", mostrar_vias=True)
                     
                     c1, c2 = st.columns(2)
-                    c1.metric("Vías en Riesgo", ", ".join(vias) if vias else "Ninguna")
+                    c1.metric("Vías en Riesgo (Simulado)", ", ".join(vias) if vias else "Ninguna")
                     c2.metric("Nivel Alerta", "ALTO" if len(vias)>0 else "BAJO")
                     st.image(img)
             else: st.error("Sin datos.")
