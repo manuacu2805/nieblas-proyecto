@@ -2,8 +2,8 @@ streamlit
 boto3
 netCDF4
 matplotlib
-Cartopy==0.21.1
+cartopy>=0.22.0
 geopandas
 scipy
 imageio
-Cython
+shapely
