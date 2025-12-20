@@ -23,13 +23,57 @@ from scipy.ndimage import gaussian_filter
 st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", page_icon="🌫️")
 warnings.filterwarnings("ignore")
 
-# --- 2. RUTAS (Adaptadas para GitHub) ---
-# El código buscará la carpeta 'shapes' en tu repositorio
-RUTA_RED_VIAL = 'shapes/red.shp'
-RUTA_DEPTOS   = 'shapes/Departamentos.shp'
-RUTA_LIMA     = 'shapes/LIMA.shp'
+# --- 2. DESCARGA AUTOMÁTICA DESDE DRIVE (TÉCNICA DEL PUENTE) ---
+# Tu ID exacto que me acabas de dar:
+DRIVE_FILE_ID = '1kWdWkIps3kiVDuAzRWQ2gLsvgkrUSAxS'
 
-# --- 3. DICCIONARIOS (TU LÓGICA EXACTA) ---
+ZIP_PATH = 'shapes/red_vial.zip'
+RUTA_DEPTOS = 'shapes/Departamentos.shp'
+RUTA_LIMA = 'shapes/LIMA.shp'
+
+def descargar_mapa_drive():
+    """Descarga red_vial.zip si no existe en la nube"""
+    if not os.path.exists(ZIP_PATH):
+        try:
+            # Importamos gdown aquí para usarlo solo cuando se necesite
+            import gdown
+            url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
+            
+            # Asegurar que la carpeta shapes exista
+            if not os.path.exists('shapes'): os.makedirs('shapes')
+            
+            # Descarga silenciosa (quiet=False para ver logs si falla)
+            gdown.download(url, ZIP_PATH, quiet=False)
+            return True
+        except Exception as e:
+            return str(e)
+    return True
+
+# Ejecutamos la descarga apenas inicia la app
+status_descarga = descargar_mapa_drive()
+
+# Definimos la ruta final para GeoPandas
+RUTA_RED_VIAL = f"zip://{ZIP_PATH}"
+
+# DIAGNÓSTICO EN BARRA LATERAL
+with st.sidebar:
+    st.header("🛠️ Estado de Archivos")
+    
+    # 1. Red Vial
+    if os.path.exists(ZIP_PATH):
+        st.success("✅ Red Vial: Descargada de Drive")
+    else:
+        st.error(f"❌ Error descargando Red Vial: {status_descarga}")
+        
+    # 2. Departamentos
+    if os.path.exists(RUTA_DEPTOS): st.success("✅ Deptos: OK")
+    else: st.error("❌ Falta: Departamentos.shp")
+    
+    # 3. Lima
+    if os.path.exists(RUTA_LIMA): st.success("✅ Lima: OK")
+    else: st.error("❌ Falta: LIMA.shp")
+
+# --- 3. DICCIONARIOS ---
 MAPA_CODIGOS = {
     "PE-1NA": "Serpetín de Pasamayo",
     "PE-1N":  "Panamericana Norte",
@@ -46,7 +90,6 @@ MAPA_COLORES = {
     "Carretera Lima-Canta": "magenta"
 }
 
-# Configuración de Umbrales
 UMBRAL_ALTO = 2.0
 UMBRAL_MEDIO = 1.0
 
@@ -139,7 +182,6 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         d13, d07 = igualando_shape(d13, d07)
         btd = d13 - d07
         
-        # Guardamos datos extra para el cálculo de Km
         extra_data = {
             'x_rad': x, 'y_rad': y,
             'sat_lon': sat_lon, 'sat_h': sat_h,
@@ -154,9 +196,8 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         return btd, img_extent, geos_crs, extra_data
     except: return None
 
-# --- 7. PLOTEO GENERAL (SIMPLE) ---
+# --- 7. PLOTEO GENERAL ---
 def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
-    """Usado para GIF y Mapa General"""
     fig = plt.figure(figsize=(10, 10))
     try: tiler = cimgt.GoogleTiles(style='street')
     except: tiler = cimgt.OSM()
@@ -172,7 +213,13 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
     ax.imshow(riesgo, origin='upper', extent=img_extent, transform=geos_crs, cmap=cmap, norm=norm, alpha=0.6, zorder=10)
 
-    # Títulos y Hora
+    # DIBUJAR DEPTOS EN MAPA GENERAL
+    if os.path.exists(RUTA_DEPTOS):
+        try:
+            deptos = gpd.read_file(RUTA_DEPTOS).to_crs(epsg=4326)
+            ax.add_geometries(deptos.geometry, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=1.0, zorder=20)
+        except: pass
+
     hora_peru = dt_obj - timedelta(hours=5)
     plt.title(f"{titulo_base}\n{dt_obj.strftime('%H:%M UTC')} | {hora_peru.strftime('%H:%M Local PE')}", fontweight='bold')
 
@@ -181,11 +228,8 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     plt.close(fig)
     return output
 
-# --- 8. PLOTEO VIAL (TU LÓGICA EXACTA DE LA TESIS) ---
+# --- 8. PLOTEO VIAL (TESIS) ---
 def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
-    """Implementación exacta de tu script main_codigos_exactos"""
-    
-    # 1. Preparar datos como en tu script
     btd_smooth = gaussian_filter(btd, sigma=0.8)
     
     fig = plt.figure(figsize=(12, 12))
@@ -196,57 +240,55 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     ax.set_extent(extent, crs=ccrs.PlateCarree())
     ax.add_image(tiler, 11, zorder=0)
 
-    # 2. Niebla (Contourf como en tu código)
-    # Tu código usa x_m y y_m completos, aquí los recreamos para contourf
+    # Niebla
     x_len = btd.shape[1]; y_len = btd.shape[0]
     x_grid = np.linspace(img_extent[0], img_extent[1], x_len)
-    y_grid = np.linspace(img_extent[2], img_extent[3], y_len)[::-1] # Invertir Y para contourf
+    y_grid = np.linspace(img_extent[2], img_extent[3], y_len)[::-1]
 
     ax.contourf(x_grid, y_grid, btd_smooth, 
                levels=[0.2, UMBRAL_MEDIO, UMBRAL_ALTO, 50], 
                colors=['#00FFFF', '#FFD700', '#FF0000'], 
                transform=geos_crs, alpha=0.5, zorder=10)
 
-    # 3. ANÁLISIS VIAL Y DIBUJO
+    # VÍAS (Lectura desde ZIP descargado)
     reporte_vias = {}
-    
-    if os.path.exists(RUTA_RED_VIAL):
-        try:
+    try:
+        # Verificar que la descarga funcionó antes de leer
+        if os.path.exists(ZIP_PATH):
             gdf = gpd.read_file(RUTA_RED_VIAL).to_crs(epsg=4326)
             gdf = gpd.clip(gdf, box(*extent))
-            gdf_utm = gdf.to_crs(epsg=32718) # Para cálculo de KM
+            gdf_utm = gdf.to_crs(epsg=32718)
             
-            # Traducción de Códigos
             col_cod = 'cCodRuta' if 'cCodRuta' in gdf.columns else 'RUTA'
+            
             def traducir(codigo):
                 cod = str(codigo).strip().upper()
                 return MAPA_CODIGOS.get(cod, "Otras Vías")
+            
             gdf['NOMBRE_FINAL'] = gdf[col_cod].apply(traducir)
 
-            # --- A. DIBUJO OTRAS VÍAS (Fondo) ---
+            # A. OTRAS VÍAS
             vias_otras = gdf[gdf['NOMBRE_FINAL'] == "Otras Vías"]
             if not vias_otras.empty:
                 ax.add_geometries(vias_otras.geometry, crs=ccrs.PlateCarree(),
-                                  facecolor='none', edgecolor='#222222', linewidth=0.8, alpha=0.6, zorder=45)
+                                  facecolor='none', edgecolor='#222222', linewidth=0.8, alpha=0.6, zorder=30)
 
-            # --- B. DIBUJO VÍAS PRINCIPALES ---
+            # B. PRINCIPALES
             for nombre_via, color_fijo in MAPA_COLORES.items():
                 vias_filtradas = gdf[gdf['NOMBRE_FINAL'] == nombre_via]
                 if not vias_filtradas.empty:
                     ax.add_geometries(vias_filtradas.geometry, crs=ccrs.PlateCarree(),
                                       facecolor='none', edgecolor=color_fijo, linewidth=3, zorder=55)
 
-            # --- C. CÁLCULO DE KM AFECTADOS (Tu lógica de bucle) ---
-            # Recuperamos datos necesarios para la proyección manual
-            x_rad = extra_data['x_rad']; y_rad = extra_data['y_rad']
-            sat_lon = extra_data['sat_lon']; x1 = extra_data['x1']; y1 = extra_data['y1']
-            
-            # Solo calculamos si hay niebla fuerte en el mapa
+            # C. CÁLCULO
             if np.max(btd_smooth) >= UMBRAL_ALTO:
+                x_rad = extra_data['x_rad']; y_rad = extra_data['y_rad']
+                sat_lon = extra_data['sat_lon']; x1 = extra_data['x1']; y1 = extra_data['y1']
+                
                 for idx, row in gdf.iterrows():
                     try:
                         nombre = row['NOMBRE_FINAL']
-                        if nombre == "Otras Vías": continue # Saltamos las irrelevantes
+                        if nombre == "Otras Vías": continue
                         
                         c = row.geometry.centroid
                         xi, yi = lonlat2gestoacionario(c.x, c.y, x_rad, y_rad, sat_lon)
@@ -257,19 +299,21 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                                 km = gdf_utm.loc[idx].geometry.length / 1000.0
                                 reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
                     except: continue
+        else:
+            print("⚠️ El ZIP de red vial no se encuentra.")
 
-        except Exception as e: print(f"Error procesando shapes: {e}")
+    except Exception as e:
+        st.sidebar.error(f"Error procesando red vial (Revisar ZIP): {e}")
 
-    # 4. CAPAS DEPTOS / PROVINCIAS
+    # DEPTOS / LIMA
     if os.path.exists(RUTA_DEPTOS):
-        try: ax.add_feature(cfeature.ShapelyFeature(gpd.read_file(RUTA_DEPTOS).geometry, ccrs.PlateCarree()), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
+        try: ax.add_geometries(gpd.read_file(RUTA_DEPTOS).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
         except: pass
     
     if os.path.exists(RUTA_LIMA):
         try:
-            provs = gpd.read_file(RUTA_LIMA)
+            provs = gpd.read_file(RUTA_LIMA).to_crs(epsg=4326)
             ax.add_geometries(provs.geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.0, zorder=20)
-            # Etiquetas
             for idx, row in provs.iterrows():
                 n = row.get('NOMBPROV') or row.get('NOM_PROV')
                 if n:
@@ -279,7 +323,7 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                                 bbox=dict(facecolor='white', alpha=0.7, pad=1, edgecolor='none'), zorder=55)
         except: pass
 
-    # 5. TÍTULOS Y FORMATO (Tu estilo)
+    # TÍTULOS
     gl = ax.gridlines(draw_labels=True, linewidth=1, color='gray', alpha=0.5, linestyle='--', zorder=60)
     gl.top_labels = False; gl.right_labels = False
     gl.xlabel_style = {'size': 11, 'weight': 'bold'}; gl.ylabel_style = {'size': 11, 'weight': 'bold'}
@@ -288,7 +332,7 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     plt.title(f"MONITOREO DE NIEBLAS IMPACTO VIAL\nImagen: {dt_obj.strftime('%H:%M UTC')} | Local: {local_time.strftime('%H:%M %p')}", 
               fontweight='bold', fontsize=14, pad=15)
 
-    # 6. LEYENDA COMPLETA
+    # LEYENDA
     patches = [
         Patch(facecolor='#FF0000', alpha=0.5, label='Riesgo ALTO (Niebla)'),
         Patch(facecolor='#FFD700', alpha=0.5, label='Riesgo MEDIO (Neblina)'),
@@ -300,7 +344,7 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     
     ax.legend(handles=patches, loc='upper right', framealpha=1, fontsize=10).set_zorder(60)
 
-    # 7. CUADRO RESUMEN (DENTRO DEL MAPA)
+    # CUADRO RESUMEN
     top_text = "VÍAS AFECTADAS (Riesgo Alto):\n"
     if reporte_vias:
         for via, km in sorted(reporte_vias.items(), key=lambda x: x[1], reverse=True):
@@ -316,7 +360,30 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     plt.close(fig)
     return output
 
-# --- 9. INTERFAZ STREAMLIT ---
+# --- 9. GIF ---
+def generar_gif_animado(zona_sel, extent):
+    sabueso = GOESDownloader()
+    ahora = datetime.now(timezone.utc)
+    inicio = ahora - timedelta(hours=3)
+    frames = []
+    current = inicio
+    while current <= ahora:
+        res = sabueso.encontrar_imagen_cercana(current)
+        if res is not None:
+            f13, f07, dt = res
+            datos = procesar_datos_imagen(f13, f07, extent, sabueso)
+            if datos:
+                btd, img_ext, geos_crs, _ = datos
+                img_path = generar_plot_simple(extent, btd, img_ext, geos_crs, f"{zona_sel}", dt)
+                frames.append(imageio.imread(img_path))
+        current += timedelta(minutes=30)
+    
+    if not frames: return None
+    gif_path = "animacion_satelite.gif"
+    imageio.mimsave(gif_path, frames, fps=2, loop=0)
+    return gif_path
+
+# --- 10. INTERFAZ ---
 st.title("Monitoreo de nieblas - Perú")
 modulo = st.sidebar.selectbox("Módulo:", ["Dinámica (GIF)", "Mapa Actual", "Alerta Vial (Lima)"])
 
@@ -333,26 +400,8 @@ if modulo == "Dinámica (GIF)":
     zona_gif = st.selectbox("Seleccione Zona:", list(ZONAS.keys()))
     if st.button("Generar Animación"):
         with st.spinner("Generando animación..."):
-            sabueso = GOESDownloader()
-            ahora = datetime.now(timezone.utc)
-            inicio = ahora - timedelta(hours=3)
-            frames = []
-            current = inicio
-            while current <= ahora:
-                res = sabueso.encontrar_imagen_cercana(current)
-                if res is not None:
-                    f13, f07, dt = res
-                    datos = procesar_datos_imagen(f13, f07, ZONAS[zona_gif], sabueso)
-                    if datos:
-                        btd, img_ext, geos_crs, _ = datos
-                        img_path = generar_plot_simple(ZONAS[zona_gif], btd, img_ext, geos_crs, f"{zona_gif}", dt)
-                        frames.append(imageio.imread(img_path))
-                current += timedelta(minutes=30)
-            
-            if frames:
-                gif_path = "animacion.gif"
-                imageio.mimsave(gif_path, frames, fps=2)
-                st.image(gif_path)
+            gif_file = generar_gif_animado(zona_gif, ZONAS[zona_gif])
+            if gif_file: st.image(gif_file, caption=f"Evolución - {zona_gif}")
             else: st.warning("Datos insuficientes.")
 
 elif modulo == "Mapa Actual":
@@ -374,7 +423,7 @@ elif modulo == "Mapa Actual":
 elif modulo == "Alerta Vial (Lima)":
     st.subheader("🚨 Mapa de Peligro Vial - Lima")
     if st.button("Ejecutar Análisis (Tesis)"):
-        with st.spinner("Generando mapa de Tesis (Calculando KM afectados)..."):
+        with st.spinner("Generando mapa de Tesis..."):
             extent_lima_vial = [-77.8, -76.5, -12.6, -11.4]
             sabueso = GOESDownloader()
             res = sabueso.encontrar_ultima_imagen()
@@ -383,8 +432,6 @@ elif modulo == "Alerta Vial (Lima)":
                 datos = procesar_datos_imagen(f13, f07, extent_lima_vial, sabueso)
                 if datos:
                     btd, ext, crs, extra_data = datos
-                    # LLAMAMOS A LA FUNCIÓN EXACTA DE TU SCRIPT
                     img_path = generar_plot_tesis(extent_lima_vial, btd, ext, crs, dt, extra_data)
                     st.image(img_path)
-                    st.success("Análisis completado según protocolo.")
             else: st.error("Sin datos.")
