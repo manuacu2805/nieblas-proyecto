@@ -23,54 +23,54 @@ from scipy.ndimage import gaussian_filter
 st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", page_icon="🌫️")
 warnings.filterwarnings("ignore")
 
-# --- 2. DESCARGA AUTOMÁTICA DESDE DRIVE (TÉCNICA DEL PUENTE) ---
-# Tu ID exacto que me acabas de dar:
-DRIVE_FILE_ID = '1kWdWkIps3kiVDuAzRWQ2gLsvgkrUSAxS'
+# --- 2. SISTEMA DE BÚSQUEDA INTELIGENTE Y DESCARGA ---
+DRIVE_FILE_ID = '1kWdWkIps3kiVDuAzRWQ2gLsvgkrUSAxS' # Tu ID
+ZIP_NAME = 'red_vial.zip'
 
-ZIP_PATH = 'shapes/red_vial.zip'
-RUTA_DEPTOS = 'shapes/Departamentos.shp'
-RUTA_LIMA = 'shapes/LIMA.shp'
+def buscar_archivo(nombre_archivo):
+    """Busca un archivo en todo el directorio actual (recursivo)"""
+    for root, dirs, files in os.walk("."):
+        if nombre_archivo in files:
+            return os.path.join(root, nombre_archivo)
+    return None
 
-def descargar_mapa_drive():
-    """Descarga red_vial.zip si no existe en la nube"""
-    if not os.path.exists(ZIP_PATH):
+def gestionar_rutas():
+    # 1. Gestionar Red Vial (Descarga)
+    ruta_zip = buscar_archivo(ZIP_NAME)
+    
+    if not ruta_zip:
+        # Si no existe, lo descargamos
+        if not os.path.exists('shapes'): os.makedirs('shapes')
+        ruta_destino = os.path.join('shapes', ZIP_NAME)
         try:
-            # Importamos gdown aquí para usarlo solo cuando se necesite
             import gdown
             url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
-            
-            # Asegurar que la carpeta shapes exista
-            if not os.path.exists('shapes'): os.makedirs('shapes')
-            
-            # Descarga silenciosa (quiet=False para ver logs si falla)
-            gdown.download(url, ZIP_PATH, quiet=False)
-            return True
-        except Exception as e:
-            return str(e)
-    return True
+            gdown.download(url, ruta_destino, quiet=True)
+            ruta_zip = ruta_destino
+        except: pass
+    
+    # 2. Buscar Deptos y Lima (Búsqueda inteligente en subcarpetas)
+    ruta_deptos = buscar_archivo('Departamentos.shp')
+    ruta_lima = buscar_archivo('LIMA.shp')
+    
+    return ruta_zip, ruta_deptos, ruta_lima
 
-# Ejecutamos la descarga apenas inicia la app
-status_descarga = descargar_mapa_drive()
+# Ejecutamos la gestión al inicio
+ZIP_FOUND, DEPTOS_FOUND, LIMA_FOUND = gestionar_rutas()
 
-# Definimos la ruta final para GeoPandas
-RUTA_RED_VIAL = f"zip://{ZIP_PATH}"
-
-# DIAGNÓSTICO EN BARRA LATERAL
+# DIAGNÓSTICO BARRA LATERAL
 with st.sidebar:
     st.header("🛠️ Estado de Archivos")
     
-    # 1. Red Vial
-    if os.path.exists(ZIP_PATH):
-        st.success("✅ Red Vial: Descargada de Drive")
+    if ZIP_FOUND and os.path.exists(ZIP_FOUND):
+        st.success(f"✅ Red Vial: OK")
     else:
-        st.error(f"❌ Error descargando Red Vial: {status_descarga}")
+        st.error("❌ Falló descarga Red Vial")
         
-    # 2. Departamentos
-    if os.path.exists(RUTA_DEPTOS): st.success("✅ Deptos: OK")
+    if DEPTOS_FOUND: st.success(f"✅ Deptos: Encontrado")
     else: st.error("❌ Falta: Departamentos.shp")
     
-    # 3. Lima
-    if os.path.exists(RUTA_LIMA): st.success("✅ Lima: OK")
+    if LIMA_FOUND: st.success(f"✅ Lima: Encontrado")
     else: st.error("❌ Falta: LIMA.shp")
 
 # --- 3. DICCIONARIOS ---
@@ -213,10 +213,10 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
     ax.imshow(riesgo, origin='upper', extent=img_extent, transform=geos_crs, cmap=cmap, norm=norm, alpha=0.6, zorder=10)
 
-    # DIBUJAR DEPTOS EN MAPA GENERAL
-    if os.path.exists(RUTA_DEPTOS):
+    # DIBUJAR DEPTOS (Usando ruta encontrada)
+    if DEPTOS_FOUND:
         try:
-            deptos = gpd.read_file(RUTA_DEPTOS).to_crs(epsg=4326)
+            deptos = gpd.read_file(DEPTOS_FOUND).to_crs(epsg=4326)
             ax.add_geometries(deptos.geometry, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=1.0, zorder=20)
         except: pass
 
@@ -253,9 +253,11 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     # VÍAS (Lectura desde ZIP descargado)
     reporte_vias = {}
     try:
-        # Verificar que la descarga funcionó antes de leer
-        if os.path.exists(ZIP_PATH):
-            gdf = gpd.read_file(RUTA_RED_VIAL).to_crs(epsg=4326)
+        if ZIP_FOUND and os.path.exists(ZIP_FOUND):
+            # GeoPandas lee ZIP directo con protocolo zip://
+            ruta_lectura = f"zip://{ZIP_FOUND}"
+            
+            gdf = gpd.read_file(ruta_lectura).to_crs(epsg=4326)
             gdf = gpd.clip(gdf, box(*extent))
             gdf_utm = gdf.to_crs(epsg=32718)
             
@@ -300,19 +302,19 @@ def generar_plot_tesis(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                                 reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
                     except: continue
         else:
-            print("⚠️ El ZIP de red vial no se encuentra.")
+            st.sidebar.warning("⚠️ No se encontró red_vial.zip para el análisis.")
 
     except Exception as e:
-        st.sidebar.error(f"Error procesando red vial (Revisar ZIP): {e}")
+        st.sidebar.error(f"Error procesando red vial: {e}")
 
-    # DEPTOS / LIMA
-    if os.path.exists(RUTA_DEPTOS):
-        try: ax.add_geometries(gpd.read_file(RUTA_DEPTOS).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
+    # DEPTOS / LIMA (Usando rutas encontradas)
+    if DEPTOS_FOUND:
+        try: ax.add_geometries(gpd.read_file(DEPTOS_FOUND).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
         except: pass
     
-    if os.path.exists(RUTA_LIMA):
+    if LIMA_FOUND:
         try:
-            provs = gpd.read_file(RUTA_LIMA).to_crs(epsg=4326)
+            provs = gpd.read_file(LIMA_FOUND).to_crs(epsg=4326)
             ax.add_geometries(provs.geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.0, zorder=20)
             for idx, row in provs.iterrows():
                 n = row.get('NOMBPROV') or row.get('NOM_PROV')
