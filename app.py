@@ -26,6 +26,8 @@ st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", pag
 warnings.filterwarnings("ignore")
 
 # --- 2. GESTIÓN DE ARCHIVOS ---
+# Nota: Si ya tienes la carpeta 'shapes' localmente, el código la usará.
+# Si no, intentará descargar de Drive como respaldo.
 DRIVE_FILE_ID = '1xR1bv7U654MfqjvyCh8aq0dEaxXTW1cl'
 ZIP_NAME = 'red_vial.zip'
 EXTRACT_DIR = 'shapes/red_vial_unzipped'
@@ -49,17 +51,22 @@ def preparar_datos():
 
     ruta_zip = os.path.join('shapes', ZIP_NAME)
 
+    # Intentar descargar solo si no existe o es muy pequeño (y no tenemos los shapes ya)
+    # Si tú subes la carpeta 'shapes' al repositorio, esta parte se saltará automáticamente.
     if not os.path.exists(ruta_zip) or os.path.getsize(ruta_zip) < 1000:
         try:
-            if os.path.exists(ruta_zip): os.remove(ruta_zip)
-            import gdown
-            url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
-            gdown.download(url, ruta_zip, quiet=False)
+            # Solo descargamos si NO encontramos ya un shape válido descomprimido
+            if not buscar_shp_red_vial(EXTRACT_DIR):
+                if os.path.exists(ruta_zip): os.remove(ruta_zip)
+                import gdown
+                url = f'https://drive.google.com/uc?id={DRIVE_FILE_ID}'
+                gdown.download(url, ruta_zip, quiet=False)
         except Exception as e:
-            return None, None, None, f"Error descarga Drive: {e}"
+            # Si falla la descarga, no es crítico si el usuario ya puso los archivos
+            pass
 
     ruta_shp_red = buscar_shp_red_vial(EXTRACT_DIR)
-    if not ruta_shp_red:
+    if not ruta_shp_red and os.path.exists(ruta_zip):
         try:
             with zipfile.ZipFile(ruta_zip, 'r') as zip_ref:
                 zip_ref.extractall(EXTRACT_DIR)
@@ -69,6 +76,7 @@ def preparar_datos():
 
     ruta_deptos = None
     ruta_lima = None
+    # Buscamos recursivamente en la carpeta shapes
     for root, dirs, files in os.walk('shapes'):
         if 'Departamentos.shp' in files: ruta_deptos = os.path.join(root, 'Departamentos.shp')
         if 'LIMA.shp' in files: ruta_lima = os.path.join(root, 'LIMA.shp')
@@ -98,7 +106,7 @@ MAPA_CODIGOS = {
 }
 
 MAPA_COLORES = {
-    "Panamericana Norte": "green", # <-- VERDE SOLICITADO
+    "Panamericana Norte": "green",
     "Serpetín de Pasamayo": "blue",
     "Panamericana Sur": "brown",
     "Carretera Central": "purple",
@@ -156,7 +164,7 @@ class GOESDownloader:
             except: return None
         return local
 
-# --- 5. FUNCIONES AUXILIARES (TU LÓGICA EXACTA) ---
+# --- 5. FUNCIONES AUXILIARES ---
 def lonlat2gestoacionario(lon, lat, x, y, lon_origin):
     req = 6378137.0; rpol = 6356752.31414; H = 42164160.0
     lon_rad = np.radians(lon); lat_rad = np.radians(lat); lambda_0 = np.radians(lon_origin)
@@ -169,7 +177,6 @@ def lonlat2gestoacionario(lon, lat, x, y, lon_origin):
     r_sat = np.sqrt(vx**2+vy**2+vz**2)
     y_ang = np.arctan(vz/vx); x_ang = -np.arcsin(vy/r_sat)
     
-    # Búsqueda de índice más cercano (Tu lógica)
     x_idx = (np.abs(x[:] - x_ang)).argmin()
     y_idx = (np.abs(y[:] - y_ang)).argmin()
     return x_idx, y_idx
@@ -191,7 +198,6 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         sat_lon = proj.longitude_of_projection_origin; sat_h = proj.perspective_point_height
         x = nc13.variables['x']; y = nc13.variables['y']
         
-        # Guardamos arrays completos para proyección exacta
         x_full = x[:]; y_full = y[:]
         
         ix_max, iy_min = lonlat2gestoacionario(extent[0], extent[2], x, y, sat_lon)
@@ -206,7 +212,7 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         extra_data = {
             'x_full': x_full, 'y_full': y_full, 
             'sat_lon': sat_lon, 
-            'x1': x1, 'y1': y1 # Offsets críticos
+            'x1': x1, 'y1': y1
         }
         
         geos_crs = ccrs.Geostationary(central_longitude=sat_lon, satellite_height=sat_h)
@@ -217,7 +223,7 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         return btd, img_extent, geos_crs, extra_data
     except: return None
 
-# --- 7. PLOTEO GENERAL ---
+# --- 7. PLOTEO GENERAL (MODIFICADO: CON LEYENDA Y FECHA) ---
 def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     fig = plt.figure(figsize=(10, 10))
     try: tiler = cimgt.GoogleTiles(style='street')
@@ -228,7 +234,9 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     ax.add_image(tiler, 8)
     
     riesgo = np.zeros_like(btd)
-    riesgo[btd >= UMBRAL_ALTO] = 3; riesgo[(btd >= UMBRAL_MEDIO) & (btd < UMBRAL_ALTO)] = 2; riesgo[(btd > 0) & (btd < UMBRAL_MEDIO)] = 1
+    riesgo[btd >= UMBRAL_ALTO] = 3
+    riesgo[(btd >= UMBRAL_MEDIO) & (btd < UMBRAL_ALTO)] = 2
+    riesgo[(btd > 0) & (btd < UMBRAL_MEDIO)] = 1
     
     cmap = mcolors.ListedColormap(['none', '#00FFFF', '#FFD700', '#FF0000'])
     norm = mcolors.BoundaryNorm([0, 1, 2, 3, 4], cmap.N)
@@ -240,15 +248,26 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
             ax.add_geometries(deptos.geometry, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=1.0, zorder=20)
         except: pass
 
+    # --- CAMBIO 1: FECHA COMPLETA ---
     hora_peru = dt_obj - timedelta(hours=5)
-    plt.title(f"{titulo_base}\n{dt_obj.strftime('%H:%M UTC')} | {hora_peru.strftime('%H:%M Local PE')}", fontweight='bold')
+    fecha_str = hora_peru.strftime("%d/%m/%Y")
+    
+    plt.title(f"{titulo_base}\nFecha: {fecha_str} | {dt_obj.strftime('%H:%M UTC')} | {hora_peru.strftime('%H:%M Local PE')}", fontweight='bold')
+
+    # --- CAMBIO 2: LEYENDA AGREGADA ---
+    patches = [
+        Patch(facecolor='#FF0000', alpha=0.6, label='Riesgo ALTO (Niebla)'),
+        Patch(facecolor='#FFD700', alpha=0.6, label='Riesgo MEDIO (Neblina)'),
+        Patch(facecolor='#00FFFF', alpha=0.6, label='Riesgo BAJO (Bruma)')
+    ]
+    ax.legend(handles=patches, loc='lower right', framealpha=0.9, fontsize=9).set_zorder(100)
 
     output = tempfile.NamedTemporaryFile(suffix='.png', delete=False).name
     plt.savefig(output, bbox_inches='tight', dpi=100)
     plt.close(fig)
     return output
 
-# --- 8. PLOTEO VIAL (TU LÓGICA REPLICADA) ---
+# --- 8. PLOTEO VIAL (MODIFICADO: CON FECHA) ---
 def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     btd_smooth = gaussian_filter(btd, sigma=0.8)
     
@@ -266,9 +285,9 @@ def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     y_grid = np.linspace(img_extent[2], img_extent[3], y_len)[::-1]
 
     ax.contourf(x_grid, y_grid, btd_smooth, 
-               levels=[0.2, UMBRAL_MEDIO, UMBRAL_ALTO, 50], 
-               colors=['#00FFFF', '#FFD700', '#FF0000'], 
-               transform=geos_crs, alpha=0.5, zorder=10)
+                levels=[0.2, UMBRAL_MEDIO, UMBRAL_ALTO, 50], 
+                colors=['#00FFFF', '#FFD700', '#FF0000'], 
+                transform=geos_crs, alpha=0.5, zorder=10)
 
     reporte_vias = {}
     try:
@@ -298,36 +317,26 @@ def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                     ax.add_geometries(vias_filtradas.geometry, crs=ccrs.PlateCarree(),
                                       facecolor='none', edgecolor=color_fijo, linewidth=3, zorder=55)
 
-            # --- CÁLCULO IDÉNTICO A TU COLAB ---
-            # Recuperamos datos crudos
+            # CALCULO
             x_rad = extra_data['x_full']; y_rad = extra_data['y_full']
             sat_lon = extra_data['sat_lon']
             x1_offset = extra_data['x1']; y1_offset = extra_data['y1']
             
-            # Solo analizamos si hay niebla fuerte en algún lado
             if np.max(btd_smooth) >= UMBRAL_ALTO:
                 for idx, row in gdf.iterrows():
                     try:
                         nombre = row['NOMBRE_FINAL']
                         if nombre == "Otras Vías": continue
                         
-                        # Usamos CENTROID como en tu script
                         c = row.geometry.centroid
-                        
-                        # 1. Obtenemos coordenada absoluta en la imagen completa
                         xi, yi = lonlat2gestoacionario(c.x, c.y, x_rad, y_rad, sat_lon)
-                        
-                        # 2. Restamos el offset del recorte (Slicing)
-                        # Esto alinea tu coordenada con la matriz 'btd_smooth'
                         idx_x = int(xi - x1_offset)
                         idx_y = int(yi - y1_offset)
                         
-                        # 3. Verificamos límites dentro del recorte
                         if 0 <= idx_x < btd_smooth.shape[1] and 0 <= idx_y < btd_smooth.shape[0]:
                             if btd_smooth[idx_y, idx_x] >= UMBRAL_ALTO:
                                 km = gdf_utm.loc[idx].geometry.length / 1000.0
                                 reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
-                                
                     except: continue
         else:
             st.sidebar.warning("⚠️ No se encontró el SHP de Red Vial.")
@@ -356,8 +365,11 @@ def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     gl = ax.gridlines(draw_labels=True, linewidth=1, color='gray', alpha=0.5, linestyle='--', zorder=60)
     gl.top_labels = False; gl.right_labels = False
     
+    # --- CAMBIO 1: FECHA COMPLETA AQUÍ TAMBIÉN ---
     local_time = dt_obj - timedelta(hours=5)
-    plt.title(f"MONITOREO DE NIEBLAS IMPACTO VIAL\nImagen: {dt_obj.strftime('%H:%M UTC')} | Local: {local_time.strftime('%H:%M %p')}", fontweight='bold', fontsize=14, pad=15)
+    fecha_str = local_time.strftime("%d/%m/%Y")
+    
+    plt.title(f"MONITOREO DE NIEBLAS IMPACTO VIAL\nFecha: {fecha_str} | Imagen: {dt_obj.strftime('%H:%M UTC')} | Local: {local_time.strftime('%H:%M %p')}", fontweight='bold', fontsize=14, pad=15)
 
     patches = [
         Patch(facecolor='#FF0000', alpha=0.5, label='Riesgo ALTO (Niebla)'),
