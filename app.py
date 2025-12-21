@@ -22,7 +22,7 @@ import shutil
 from scipy.ndimage import gaussian_filter
 
 # --- 1. CONFIGURACIÓN ---
-st.set_page_config(page_title="Monitoreo de nieblas - Perú", layout="wide", page_icon="🌫️")
+st.set_page_config(page_title="Monitoreo de Nieblas - Perú", layout="wide", page_icon="🌫️")
 warnings.filterwarnings("ignore")
 
 # --- 2. GESTIÓN DE ARCHIVOS ---
@@ -423,7 +423,7 @@ def generar_gif_animado(zona_sel, extent):
 
 # --- 10. INTERFAZ ---
 st.title("Monitoreo de nieblas - Perú")
-modulo = st.sidebar.selectbox("Módulo:", ["Dinámica (GIF)", "Mapa Actual", "Alerta Vial (Lima)"])
+modulo = st.sidebar.selectbox("Módulo:", ["Dinámica - 3hrs(GIF)", "Mapa Actual", "Alerta Vial (Lima)"])
 
 ZONAS = {
     "LIMA": [-79.5, -75, -13.5, -10],
@@ -433,7 +433,7 @@ ZONAS = {
     "SUR": [-78, -68, -19, -13]
 }
 
-if modulo == "Dinámica (GIF)":
+if modulo == "Dinámica - 3hrs(GIF)":
     st.subheader("🎥 Animación Satelital (Últimas 3 horas)")
     zona_gif = st.selectbox("Seleccione Zona:", list(ZONAS.keys()))
     if st.button("Generar Animación"):
@@ -473,3 +473,15 @@ elif modulo == "Alerta Vial (Lima)":
                     img_path = generar_plot_vial(extent_lima_vial, btd, ext, crs, dt, extra_data)
                     st.image(img_path)
             else: st.error("Sin datos.")
+# --- 11. PIE DE PÁGINA (FOOTER) ---
+# Pégalo aquí, al final de todo y pegado a la izquierda:
+st.markdown("""
+    <hr style='margin-top: 50px; margin-bottom: 10px; border: 0; border-top: 1px solid #eee;'>
+    <div style="text-align: center; font-size: 13px; color: #888;">
+        <p>
+            Elaborado por <b>Manuel Acuña Inga</b><br>
+            Lima - Perú 2025<br>
+            <i>Ingeniería Meteorológica y Gestión de Riesgos Climáticos - UNALM - CPTA</i>
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
