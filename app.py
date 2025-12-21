@@ -97,9 +97,8 @@ MAPA_CODIGOS = {
     "PE-20A": "Carretera Lima-Canta"
 }
 
-# AQUÍ ESTÁ EL CAMBIO DE COLOR SOLICITADO
 MAPA_COLORES = {
-    "Panamericana Norte": "green",  # <-- VERDE
+    "Panamericana Norte": "green", # <-- VERDE SOLICITADO
     "Serpetín de Pasamayo": "blue",
     "Panamericana Sur": "brown",
     "Carretera Central": "purple",
@@ -157,7 +156,7 @@ class GOESDownloader:
             except: return None
         return local
 
-# --- 5. FUNCIONES AUXILIARES ---
+# --- 5. FUNCIONES AUXILIARES (TU LÓGICA EXACTA) ---
 def lonlat2gestoacionario(lon, lat, x, y, lon_origin):
     req = 6378137.0; rpol = 6356752.31414; H = 42164160.0
     lon_rad = np.radians(lon); lat_rad = np.radians(lat); lambda_0 = np.radians(lon_origin)
@@ -169,7 +168,10 @@ def lonlat2gestoacionario(lon, lat, x, y, lon_origin):
     vx = H-sx; vy = sy; vz = sz
     r_sat = np.sqrt(vx**2+vy**2+vz**2)
     y_ang = np.arctan(vz/vx); x_ang = -np.arcsin(vy/r_sat)
-    x_idx = (np.abs(x[:]-x_ang)).argmin(); y_idx = (np.abs(y[:]-y_ang)).argmin()
+    
+    # Búsqueda de índice más cercano (Tu lógica)
+    x_idx = (np.abs(x[:] - x_ang)).argmin()
+    y_idx = (np.abs(y[:] - y_ang)).argmin()
     return x_idx, y_idx
 
 def igualando_shape(b1, b2):
@@ -189,6 +191,9 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         sat_lon = proj.longitude_of_projection_origin; sat_h = proj.perspective_point_height
         x = nc13.variables['x']; y = nc13.variables['y']
         
+        # Guardamos arrays completos para proyección exacta
+        x_full = x[:]; y_full = y[:]
+        
         ix_max, iy_min = lonlat2gestoacionario(extent[0], extent[2], x, y, sat_lon)
         ix_min, iy_max = lonlat2gestoacionario(extent[1], extent[3], x, y, sat_lon)
         x1, x2 = sorted([ix_min, ix_max]); y1, y2 = sorted([iy_min, iy_max])
@@ -199,9 +204,9 @@ def procesar_datos_imagen(f13, f07, extent, sabueso):
         btd = d13 - d07
         
         extra_data = {
-            'x_rad': x, 'y_rad': y,
-            'sat_lon': sat_lon, 'sat_h': sat_h,
-            'x1': x1, 'y1': y1
+            'x_full': x_full, 'y_full': y_full, 
+            'sat_lon': sat_lon, 
+            'x1': x1, 'y1': y1 # Offsets críticos
         }
         
         geos_crs = ccrs.Geostationary(central_longitude=sat_lon, satellite_height=sat_h)
@@ -243,7 +248,7 @@ def generar_plot_simple(extent, btd, img_extent, geos_crs, titulo_base, dt_obj):
     plt.close(fig)
     return output
 
-# --- 8. PLOTEO VIAL (CORREGIDO PARA DETECTAR MEJOR) ---
+# --- 8. PLOTEO VIAL (TU LÓGICA REPLICADA) ---
 def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     btd_smooth = gaussian_filter(btd, sigma=0.8)
     
@@ -293,41 +298,36 @@ def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
                     ax.add_geometries(vias_filtradas.geometry, crs=ccrs.PlateCarree(),
                                       facecolor='none', edgecolor=color_fijo, linewidth=3, zorder=55)
 
-            # --- CÁLCULO MEJORADO (DETECTA VECINOS) ---
-            if np.max(btd_smooth) >= 1.5: # Umbral de búsqueda un poco más sensible
-                x_rad = extra_data['x_rad']; y_rad = extra_data['y_rad']
-                sat_lon = extra_data['sat_lon']; x1 = extra_data['x1']; y1 = extra_data['y1']
-                
+            # --- CÁLCULO IDÉNTICO A TU COLAB ---
+            # Recuperamos datos crudos
+            x_rad = extra_data['x_full']; y_rad = extra_data['y_full']
+            sat_lon = extra_data['sat_lon']
+            x1_offset = extra_data['x1']; y1_offset = extra_data['y1']
+            
+            # Solo analizamos si hay niebla fuerte en algún lado
+            if np.max(btd_smooth) >= UMBRAL_ALTO:
                 for idx, row in gdf.iterrows():
                     try:
                         nombre = row['NOMBRE_FINAL']
                         if nombre == "Otras Vías": continue
                         
-                        # Usamos representative_point() que es más seguro
-                        c = row.geometry.representative_point()
+                        # Usamos CENTROID como en tu script
+                        c = row.geometry.centroid
                         
+                        # 1. Obtenemos coordenada absoluta en la imagen completa
                         xi, yi = lonlat2gestoacionario(c.x, c.y, x_rad, y_rad, sat_lon)
-                        idx_x = int(xi - x1); idx_y = int(yi - y1)
                         
-                        # Verificamos una ventana de 3x3 píxeles (Vecinos)
-                        # Esto arregla el error de que "la carretera pasa justo entre dos pixeles"
-                        detectado = False
+                        # 2. Restamos el offset del recorte (Slicing)
+                        # Esto alinea tu coordenada con la matriz 'btd_smooth'
+                        idx_x = int(xi - x1_offset)
+                        idx_y = int(yi - y1_offset)
                         
-                        # Límites seguros
-                        y_start = max(0, idx_y-1); y_end = min(btd_smooth.shape[0], idx_y+2)
-                        x_start = max(0, idx_x-1); x_end = min(btd_smooth.shape[1], idx_x+2)
-                        
+                        # 3. Verificamos límites dentro del recorte
                         if 0 <= idx_x < btd_smooth.shape[1] and 0 <= idx_y < btd_smooth.shape[0]:
-                            # Extraemos el bloque de 3x3
-                            bloque = btd_smooth[y_start:y_end, x_start:x_end]
-                            # Si ALGUN pixel del bloque es alto, contamos la carretera
-                            if np.max(bloque) >= UMBRAL_ALTO:
-                                detectado = True
-                        
-                        if detectado:
-                            km = gdf_utm.loc[idx].geometry.length / 1000.0
-                            reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
-                            
+                            if btd_smooth[idx_y, idx_x] >= UMBRAL_ALTO:
+                                km = gdf_utm.loc[idx].geometry.length / 1000.0
+                                reporte_vias[nombre] = reporte_vias.get(nombre, 0) + km
+                                
                     except: continue
         else:
             st.sidebar.warning("⚠️ No se encontró el SHP de Red Vial.")
@@ -340,33 +340,24 @@ def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
         try: ax.add_geometries(gpd.read_file(DEPTOS_PATH).to_crs(epsg=4326).geometry, ccrs.PlateCarree(), edgecolor='gray', facecolor='none', linewidth=1.5, zorder=20)
         except: pass
     
-    # C. LIMA PROVINCIAS
     if LIMA_PATH:
         try:
             gdf_lima = gpd.read_file(LIMA_PATH).to_crs(epsg=4326)
-            ax.add_geometries(gdf_lima.geometry, ccrs.PlateCarree(), 
-                              edgecolor='black', facecolor='none', linewidth=0.3, zorder=21)
-            
+            ax.add_geometries(gdf_lima.geometry, ccrs.PlateCarree(), edgecolor='black', facecolor='none', linewidth=0.3, zorder=21)
             for idx, row in gdf_lima.iterrows():
                 nombre_prov = row.get('NOMBPROV') or row.get('PROVINCIAS') or row.get('NOM_PROV')
                 if nombre_prov:
                     centroid = row.geometry.centroid
                     if (extent[0] < centroid.x < extent[1]) and (extent[2] < centroid.y < extent[3]):
-                        ax.text(centroid.x, centroid.y, nombre_prov,
-                                transform=ccrs.PlateCarree(),
-                                fontsize=6, color='black', weight='bold',
-                                ha='center', va='center',
-                                bbox=dict(facecolor='white', alpha=0.5, pad=0.5, edgecolor='none'), zorder=55)
-        except Exception as e:
-            st.sidebar.warning(f"Error pintando Lima: {e}")
+                        ax.text(centroid.x, centroid.y, nombre_prov, transform=ccrs.PlateCarree(), fontsize=6, color='black', weight='bold', ha='center', va='center', bbox=dict(facecolor='white', alpha=0.5, pad=0.5, edgecolor='none'), zorder=55)
+        except: pass
 
+    # ESTÉTICA
     gl = ax.gridlines(draw_labels=True, linewidth=1, color='gray', alpha=0.5, linestyle='--', zorder=60)
     gl.top_labels = False; gl.right_labels = False
-    gl.xlabel_style = {'size': 11, 'weight': 'bold'}; gl.ylabel_style = {'size': 11, 'weight': 'bold'}
     
     local_time = dt_obj - timedelta(hours=5)
-    plt.title(f"MONITOREO DE NIEBLAS IMPACTO VIAL\nImagen: {dt_obj.strftime('%H:%M UTC')} | Local: {local_time.strftime('%H:%M %p')}", 
-              fontweight='bold', fontsize=14, pad=15)
+    plt.title(f"MONITOREO DE NIEBLAS IMPACTO VIAL\nImagen: {dt_obj.strftime('%H:%M UTC')} | Local: {local_time.strftime('%H:%M %p')}", fontweight='bold', fontsize=14, pad=15)
 
     patches = [
         Patch(facecolor='#FF0000', alpha=0.5, label='Riesgo ALTO (Niebla)'),
@@ -379,6 +370,7 @@ def generar_plot_vial(extent, btd, img_extent, geos_crs, dt_obj, extra_data):
     
     ax.legend(handles=patches, loc='upper right', framealpha=1, fontsize=10).set_zorder(60)
 
+    # CUADRO DE TEXTO
     top_text = "VÍAS AFECTADAS (Riesgo Alto):\n"
     if reporte_vias:
         for via, km in sorted(reporte_vias.items(), key=lambda x: x[1], reverse=True):
@@ -456,7 +448,7 @@ elif modulo == "Mapa Actual":
 
 elif modulo == "Alerta Vial (Lima)":
     st.subheader("🚨 Mapa de Peligro Vial - Lima")
-    if st.button("Ejecutar Análisis Vial"): # <-- SIN TESIS
+    if st.button("Ejecutar Análisis Vial"):
         with st.spinner("Generando mapa de riesgo vial..."):
             extent_lima_vial = [-77.8, -76.5, -12.6, -11.4]
             sabueso = GOESDownloader()
